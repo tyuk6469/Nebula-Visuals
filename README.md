@@ -78,6 +78,13 @@ Selection is currently held in Compose state. Durable storage, multiple editable
 ### Settings
 The settings screen currently explains the app's non-root approach and the status of overlay support. The first UI milestone does not request overlay permission.
 
+## Overlay milestone (not yet built or device-tested)
+
+- Settings are saved on the device; presets change the crosshair.
+- Optional overlay: glowing crosshair, screen frame, clock and battery island, draggable menu button.
+- Non-touch overlay windows use 0.8 opacity so Android 12+ lets touches pass through.
+- The sections above describing no overlay and no persistence refer to the previous milestone.
+
 ## Planned development direction
 
 The following are goals, not claims about existing functionality. Implement them in small, testable milestones.
