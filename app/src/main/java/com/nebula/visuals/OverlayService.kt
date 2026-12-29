@@ -275,12 +275,6 @@ class OverlayService : Service() {
         render()
     }
 
-    private fun change(next: Config) {
-        config = next
-        store.save(next)
-        render()
-    }
-
     private fun closeMenu() {
         menu?.let { remove(it) }
         menu = null
