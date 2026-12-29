@@ -24,9 +24,17 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
-import android.widget.TextClock
+import android.widget.ScrollView
+import android.widget.Toast
+import android.app.ActivityManager
+import android.content.IntentFilter
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import android.widget.TextView
-import androidx.core.widget.doAfterTextChanged
 import kotlin.math.abs
 
 class OverlayService : Service() {
@@ -35,8 +43,20 @@ class OverlayService : Service() {
     private lateinit var config: Config
     private val added = mutableListOf<View>()
     private var crosshair: CrosshairView? = null
-    private var frame: FrameView? = null
-    private var island: View? = null
+    private var effects: EffectsView? = null
+    private var island: TextView? = null
+    private var button: TextView? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var startedAt = 0L
+    private var nextBreak = 0L
+    private var breakSetting = -1f
+    private val ticker = object : Runnable {
+        override fun run() {
+            updateIsland()
+            remindBreak()
+            handler.postDelayed(this, 1000)
+        }
+    }
     private var menu: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -51,7 +71,9 @@ class OverlayService : Service() {
             windows = getSystemService(WINDOW_SERVICE) as WindowManager
             store = ConfigStore(this)
             config = store.load()
+            startedAt = SystemClock.elapsedRealtime()
             createWindows()
+            handler.post(ticker)
             running = true
         } else {
             config = store.load()
@@ -61,6 +83,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(ticker)
         added.toList().forEach { remove(it) }
         running = false
         super.onDestroy()
@@ -121,7 +144,7 @@ class OverlayService : Service() {
     private fun rounded(color: Int, radius: Int) = GradientDrawable().apply {
         setColor(color)
         cornerRadius = dp(radius).toFloat()
-        setStroke(dp(1), 0xFF9B6DFF.toInt())
+        setStroke(dp(1), config.accent)
     }
 
     private fun label(text: String) = TextView(this).apply {
@@ -135,38 +158,48 @@ class OverlayService : Service() {
         val match = WindowManager.LayoutParams.MATCH_PARENT
         val wrap = WindowManager.LayoutParams.WRAP_CONTENT
 
-        frame = FrameView(this).also { add(it, params(match, match, false)) }
+        effects = EffectsView(this).also { add(it, params(match, match, false)) }
         crosshair = CrosshairView(this).also {
-            add(it, params(dp(140), dp(140), false).apply { gravity = Gravity.CENTER })
+            add(it, params(dp(240), dp(240), false).apply { gravity = Gravity.CENTER })
         }
-        island = createIsland().also {
-            add(it, params(wrap, wrap, false).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(6)
-            })
+        island = label("").also {
+            add(it, params(wrap, wrap, false).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL })
         }
         createButton()
     }
 
-    private fun createIsland(): View {
-        val battery = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-        fun charge() = "${battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%"
-        val batteryLabel = label(charge())
-        val clock = TextClock(this).apply {
-            format12Hour = "HH:mm"
-            format24Hour = "HH:mm"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            // Refresh the battery level whenever the clock text changes.
-            doAfterTextChanged { batteryLabel.text = charge() }
+    private fun updateIsland() {
+        val view = island ?: return
+        val c = config
+        val parts = mutableListOf<String>()
+        if (c.nickname.isNotBlank()) parts += c.nickname
+        if (c.clock) parts += SimpleDateFormat(if (c.seconds) "HH:mm:ss" else "HH:mm", Locale.getDefault()).format(Date())
+        if (c.battery) {
+            val manager = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            parts += "${manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)}%"
         }
-        return LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(0xFF151020.toInt(), 20)
-            setPadding(dp(14), 0, 0, 0)
-            addView(label("NEBULA").apply { setTextColor(0xFFB88CFF.toInt()) })
-            addView(clock)
-            addView(batteryLabel)
+        if (c.temperature) {
+            val state = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val tenths = state?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            parts += "${tenths / 10}°C"
+        }
+        if (c.session) {
+            val total = (SystemClock.elapsedRealtime() - startedAt) / 1000
+            parts += "⏱ %d:%02d".format(total / 60, total % 60)
+        }
+        if (c.ram) {
+            val info = ActivityManager.MemoryInfo()
+            (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+            parts += "RAM %.1f GB free".format(info.availMem / 1_073_741_824.0)
+        }
+        view.text = parts.joinToString("  •  ")
+    }
+
+    private fun remindBreak() {
+        if (config.breakMinutes < 1f) return
+        if (SystemClock.elapsedRealtime() >= nextBreak) {
+            Toast.makeText(this, "NEBULA: time for a short break", Toast.LENGTH_LONG).show()
+            nextBreak = SystemClock.elapsedRealtime() + (config.breakMinutes * 60_000).toLong()
         }
     }
 
@@ -212,7 +245,14 @@ class OverlayService : Service() {
             }
             true
         }
+        this.button = button
         add(button, position)
+    }
+
+    private fun change(next: Config) {
+        config = next
+        store.save(next)
+        render()
     }
 
     private fun toggleMenu() {
@@ -221,61 +261,93 @@ class OverlayService : Service() {
             menu = null
             return
         }
-        val panel = LinearLayout(this).apply {
+        val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(0xEE151020.toInt(), 16)
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        fun row(name: String, get: () -> Boolean, set: (Boolean) -> Config) {
-            val item = label("")
-            fun refresh() {
-                item.text = (if (get()) "●  " else "○  ") + name
-                item.setTextColor(if (get()) 0xFFB88CFF.toInt() else 0xFF9A91AC.toInt())
+        fun item(text: () -> String, onClick: () -> Unit) {
+            val view = label(text())
+            view.setOnClickListener {
+                onClick()
+                view.text = text()
             }
-            refresh()
-            item.setOnClickListener {
-                config = set(!get())
-                store.save(config)
-                render()
-                refresh()
-            }
-            panel.addView(item)
+            list.addView(view)
         }
-        row("Crosshair", { config.crosshair }, { config.copy(crosshair = it) })
-        row("Neon glow", { config.glow }, { config.copy(glow = it) })
-        row("Screen frame", { config.frame }, { config.copy(frame = it) })
-        row("Info island", { config.island }, { config.copy(island = it) })
-        panel.addView(label("✕  Stop overlay").apply { setOnClickListener { stopSelf() } })
+        fun toggle(name: String, get: () -> Boolean, set: (Boolean) -> Config) =
+            item({ (if (get()) "●  " else "○  ") + name }) { change(set(!get())) }
+        fun <T> next(options: List<T>, current: T) = options[(options.indexOf(current) + 1) % options.size]
+
+        toggle("Crosshair", { config.crosshair }) { config.copy(crosshair = it) }
+        item({ "Shape: ${config.shape}  ›" }) { change(config.copy(shape = next(SHAPES, config.shape))) }
+        var preset = -1
+        item({ if (preset < 0) "Next preset  ›" else "${PRESETS[preset]}  ›" }) {
+            preset = (preset + 1) % PRESETS.size
+            change(config.withPreset(PRESETS[preset]))
+        }
+        item({ "Size +" }) { change(config.copy(size = (config.size + 1f).coerceAtMost(40f))) }
+        item({ "Size −" }) { change(config.copy(size = (config.size - 1f).coerceAtLeast(2f))) }
+        item({ "Random crosshair" }) { change(config.randomCrosshair()) }
+        toggle("Neon glow", { config.glow }) { config.copy(glow = it) }
+        toggle("Rainbow", { config.rainbow }) { config.copy(rainbow = it) }
+        toggle("Spin", { config.spin }) { config.copy(spin = it) }
+        toggle("Pulse", { config.pulse }) { config.copy(pulse = it) }
+        toggle("Screen frame", { config.frame }) { config.copy(frame = it) }
+        item({ "Particles: ${config.particles}  ›" }) { change(config.copy(particles = next(PARTICLES, config.particles))) }
+        toggle("Info island", { config.island }) { config.copy(island = it) }
+        item({ "✕  Stop overlay" }) { stopSelf() }
+
+        val panel = ScrollView(this).apply {
+            background = rounded(0xEE151020.toInt(), 16)
+            addView(list)
+        }
         menu = panel
-        add(panel, params(dp(190), WindowManager.LayoutParams.WRAP_CONTENT, true).apply {
+        val height = (resources.displayMetrics.heightPixels * 0.85f).toInt()
+        add(panel, params(dp(210), height, true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            x = dp(70)
+            x = dp(80)
         })
     }
 
     private fun render() {
-        crosshair?.config = config
-        crosshair?.visibility = if (config.crosshair) View.VISIBLE else View.GONE
-        frame?.color = STYLES[config.style] ?: 0xFFB27CFF.toInt()
-        frame?.visibility = if (config.frame) View.VISIBLE else View.GONE
-        island?.visibility = if (config.island) View.VISIBLE else View.GONE
-    }
-
-    /** Soft glowing border around the screen edges. */
-    private class FrameView(context: Context) : View(context) {
-        var color = Color.MAGENTA
-            set(value) { field = value; invalidate() }
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-
-        override fun onDraw(canvas: Canvas) {
-            val density = resources.displayMetrics.density
-            listOf(18f to 25, 10f to 55, 3f to 220).forEach { (w, a) ->
-                paint.color = color
-                paint.alpha = a
-                paint.strokeWidth = w * density
-                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-            }
+        val c = config
+        crosshair?.let {
+            it.config = c
+            it.visibility = if (c.crosshair) View.VISIBLE else View.GONE
+            val p = it.layoutParams as WindowManager.LayoutParams
+            p.x = dp(c.offsetX.toInt())
+            p.y = dp(c.offsetY.toInt())
+            windows.updateViewLayout(it, p)
         }
+        effects?.config = c
+        island?.let {
+            it.visibility = if (c.island) View.VISIBLE else View.GONE
+            it.textSize = 13f * c.islandScale
+            it.alpha = c.islandOpacity
+            it.background = rounded(0xFF151020.toInt(), 20)
+            val p = it.layoutParams as WindowManager.LayoutParams
+            p.gravity = Gravity.TOP or when (c.islandPosition) {
+                "Left" -> Gravity.START
+                "Right" -> Gravity.END
+                else -> Gravity.CENTER_HORIZONTAL
+            }
+            p.x = dp(10)
+            if (c.islandPosition == "Center") p.x = 0
+            p.y = dp(6)
+            windows.updateViewLayout(it, p)
+        }
+        button?.let {
+            it.alpha = c.buttonOpacity
+            it.background = rounded(0xCC151020.toInt(), 35)
+            val p = it.layoutParams as WindowManager.LayoutParams
+            p.width = dp(c.buttonSize.toInt())
+            p.height = dp(c.buttonSize.toInt())
+            windows.updateViewLayout(it, p)
+        }
+        if (c.breakMinutes != breakSetting) {
+            breakSetting = c.breakMinutes
+            nextBreak = SystemClock.elapsedRealtime() + (c.breakMinutes * 60_000).toLong()
+        }
+        updateIsland()
     }
 
     companion object {

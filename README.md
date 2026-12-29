@@ -85,6 +85,10 @@ The settings screen currently explains the app's non-root approach and the statu
 - Non-touch overlay windows use 0.8 opacity so Android 12+ lets touches pass through.
 - The sections above describing no overlay and no persistence refer to the previous milestone.
 
+## Version 0.2.0
+
+Eight reticle shapes with colour picker, animation and position calibration; screen frame, tint, vignette and particles; configurable info island and menu button; five profile slots; share codes; accent theme.
+
 ## Planned development direction
 
 The following are goals, not claims about existing functionality. Implement them in small, testable milestones.
