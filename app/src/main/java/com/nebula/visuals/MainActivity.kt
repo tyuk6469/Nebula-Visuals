@@ -81,17 +81,8 @@ private fun NebulaApp() {
         }
     }
 
-    val accent = Color(config.accent)
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = accent,
-            onPrimary = if (accent.luminance() > 0.5f) Color.Black else Color.White,
-            background = Bg,
-            surface = Panel,
-            onBackground = White,
-            onSurface = White
-        )
-    ) {
+    NebulaTheme(config) {
+        val accent = MaterialTheme.colorScheme.primary
         Row(
             modifier = Modifier.fillMaxSize().background(Bg).padding(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -103,7 +94,7 @@ private fun NebulaApp() {
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text("NEBULA", color = White, fontSize = 22.sp, fontWeight = FontWeight.Black)
-                Text("VISUALS  •  0.2.0", color = accent, fontSize = 10.sp, letterSpacing = 2.sp)
+                Text("VISUALS  •  0.3.0", color = accent, fontSize = 10.sp, letterSpacing = 2.sp)
                 Spacer(Modifier.height(6.dp))
                 Page.entries.forEach { item -> NavigationItem(item, page == item) { page = item } }
             }
@@ -115,6 +106,57 @@ private fun NebulaApp() {
                     Page.HUD -> Scrolling { HudPage(config, update) }
                     Page.PROFILES -> Scrolling { ProfilesPage(config, store, update) }
                     Page.SETTINGS -> Scrolling { SettingsPage(config, update) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NebulaTheme(config: Config, content: @Composable () -> Unit) {
+    val accent = Color(config.accent)
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = accent,
+            onPrimary = if (accent.luminance() > 0.5f) Color.Black else Color.White,
+            background = Bg,
+            surface = Panel,
+            onBackground = White,
+            onSurface = White
+        ),
+        content = content
+    )
+}
+
+/** The full settings menu, shown on top of the game. */
+@Composable
+fun OverlayMenu(config: Config, store: ConfigStore, update: (Config) -> Unit, onClose: () -> Unit, onStop: () -> Unit) {
+    var page by remember { mutableStateOf(Page.CROSSHAIR) }
+    NebulaTheme(config) {
+        Surface(color = Bg.copy(alpha = 0.95f), contentColor = White, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxSize()) {
+            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("NEBULA", fontWeight = FontWeight.Black, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onStop) { Text("Stop") }
+                    TextButton(onClick = onClose) { Text("✕ Close") }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Page.entries.filter { it != Page.HOME }.forEach { item ->
+                        FilterChip(selected = page == item, onClick = { page = item }, label = { Text(item.label) })
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    key(page) {
+                        Scrolling {
+                            when (page) {
+                                Page.CROSSHAIR, Page.HOME -> CrosshairControls(config, update)
+                                Page.EFFECTS -> EffectsPage(config, update)
+                                Page.HUD -> HudPage(config, update)
+                                Page.PROFILES -> ProfilesPage(config, store, update)
+                                Page.SETTINGS -> SettingsPage(config, update)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -234,40 +276,46 @@ private fun CrosshairPage(config: Config, update: Update) {
             Modifier.weight(1.2f).fillMaxHeight().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Section("SHAPE") {
-                ToggleRow("Show crosshair", config.crosshair) { update(config.copy(crosshair = it)) }
-                ChoiceRow("Shape", SHAPES, config.shape) { update(config.copy(shape = it)) }
-                SliderSetting("Size", config.size, 2f..40f) { update(config.copy(size = it)) }
-                SliderSetting("Thickness", config.thickness, 0.5f..10f) { update(config.copy(thickness = it)) }
-                SliderSetting("Gap", config.gap, 0f..30f) { update(config.copy(gap = it)) }
-                SliderSetting("Rotation", config.rotation, 0f..360f) { update(config.copy(rotation = it)) }
-                SliderSetting("Opacity", config.opacity, 0.1f..1f) { update(config.copy(opacity = it)) }
-            }
-            Section("COLOUR") {
-                ColorPicker("Lines", config.color) { update(config.copy(color = it)) }
-                ToggleRow("Center dot", config.dot) { update(config.copy(dot = it)) }
-                SliderSetting("Dot size", config.dotSize, 0.5f..10f) { update(config.copy(dotSize = it)) }
-                ColorPicker("Dot", config.dotColor) { update(config.copy(dotColor = it)) }
-            }
-            Section("OUTLINE AND GLOW") {
-                ToggleRow("Dark outline", config.outline) { update(config.copy(outline = it)) }
-                SliderSetting("Outline width", config.outlineWidth, 0.5f..4f) { update(config.copy(outlineWidth = it)) }
-                ToggleRow("Neon glow", config.glow) { update(config.copy(glow = it)) }
-                SliderSetting("Glow strength", config.glowStrength, 0.2f..2.5f) { update(config.copy(glowStrength = it)) }
-            }
-            Section("ANIMATION") {
-                ToggleRow("Rainbow", config.rainbow) { update(config.copy(rainbow = it)) }
-                ToggleRow("Spin", config.spin) { update(config.copy(spin = it)) }
-                ToggleRow("Pulse", config.pulse) { update(config.copy(pulse = it)) }
-                SliderSetting("Speed", config.speed, 0.2f..3f) { update(config.copy(speed = it)) }
-            }
-            Section("POSITION CALIBRATION") {
-                SliderSetting("Horizontal", config.offsetX, -100f..100f) { update(config.copy(offsetX = it)) }
-                SliderSetting("Vertical", config.offsetY, -100f..100f) { update(config.copy(offsetY = it)) }
-                TextButton(onClick = { update(config.copy(offsetX = 0f, offsetY = 0f)) }) { Text("Back to center") }
-            }
+            CrosshairControls(config, update)
         }
     }
+}
+
+@Composable
+private fun CrosshairControls(config: Config, update: Update) {
+    Section("SHAPE") {
+        ToggleRow("Show crosshair", config.crosshair) { update(config.copy(crosshair = it)) }
+        ChoiceRow("Shape", SHAPES, config.shape) { update(config.copy(shape = it)) }
+        SliderSetting("Size", config.size, 2f..40f) { update(config.copy(size = it)) }
+        SliderSetting("Thickness", config.thickness, 0.5f..10f) { update(config.copy(thickness = it)) }
+        SliderSetting("Gap", config.gap, 0f..30f) { update(config.copy(gap = it)) }
+        SliderSetting("Rotation", config.rotation, 0f..360f) { update(config.copy(rotation = it)) }
+        SliderSetting("Opacity", config.opacity, 0.1f..1f) { update(config.copy(opacity = it)) }
+    }
+    Section("COLOUR") {
+        ColorPicker("Lines", config.color) { update(config.copy(color = it)) }
+        ToggleRow("Center dot", config.dot) { update(config.copy(dot = it)) }
+        SliderSetting("Dot size", config.dotSize, 0.5f..10f) { update(config.copy(dotSize = it)) }
+        ColorPicker("Dot", config.dotColor) { update(config.copy(dotColor = it)) }
+    }
+    Section("OUTLINE AND GLOW") {
+        ToggleRow("Dark outline", config.outline) { update(config.copy(outline = it)) }
+        SliderSetting("Outline width", config.outlineWidth, 0.5f..4f) { update(config.copy(outlineWidth = it)) }
+        ToggleRow("Neon glow", config.glow) { update(config.copy(glow = it)) }
+        SliderSetting("Glow strength", config.glowStrength, 0.2f..2.5f) { update(config.copy(glowStrength = it)) }
+    }
+    Section("ANIMATION") {
+        ToggleRow("Rainbow", config.rainbow) { update(config.copy(rainbow = it)) }
+        ToggleRow("Spin", config.spin) { update(config.copy(spin = it)) }
+        ToggleRow("Pulse", config.pulse) { update(config.copy(pulse = it)) }
+        SliderSetting("Speed", config.speed, 0.2f..3f) { update(config.copy(speed = it)) }
+    }
+    Section("POSITION CALIBRATION") {
+        SliderSetting("Horizontal", config.offsetX, -100f..100f) { update(config.copy(offsetX = it)) }
+        SliderSetting("Vertical", config.offsetY, -100f..100f) { update(config.copy(offsetY = it)) }
+        TextButton(onClick = { update(config.copy(offsetX = 0f, offsetY = 0f)) }) { Text("Back to center") }
+    }
+    Button(onClick = { update(config.randomCrosshair()) }, modifier = Modifier.fillMaxWidth()) { Text("Random crosshair") }
 }
 
 @Composable
@@ -370,7 +418,7 @@ private fun SettingsPage(config: Config, update: Update) {
         Text("Saved profile slots are kept.", color = Muted, fontSize = 11.sp)
     }
     Section("ABOUT") {
-        Text("NEBULA VISUALS 0.2.0. No root. It does not read or modify Standoff 2 files, memory, network traffic or game state.", color = Muted, fontSize = 11.sp)
+        Text("NEBULA VISUALS 0.3.0. No root. It does not read or modify Standoff 2 files, memory, network traffic or game state.", color = Muted, fontSize = 11.sp)
     }
 }
 

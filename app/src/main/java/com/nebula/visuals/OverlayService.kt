@@ -23,9 +23,22 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Toast
+import android.widget.FrameLayout
+import android.view.ContextThemeWrapper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistryController
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import android.app.ActivityManager
 import android.content.IntentFilter
 import android.os.Handler
@@ -40,7 +53,10 @@ import kotlin.math.abs
 class OverlayService : Service() {
     private lateinit var windows: WindowManager
     private lateinit var store: ConfigStore
-    private lateinit var config: Config
+    // Compose state, so the in-game menu redraws when a value changes.
+    private var config by mutableStateOf(Config())
+    private var visuals: FrameLayout? = null
+    private var owner: OverlayOwner? = null
     private val added = mutableListOf<View>()
     private var crosshair: CrosshairView? = null
     private var effects: EffectsView? = null
@@ -85,6 +101,7 @@ class OverlayService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(ticker)
         added.toList().forEach { remove(it) }
+        owner?.destroy()
         running = false
         super.onDestroy()
     }
@@ -158,13 +175,16 @@ class OverlayService : Service() {
         val match = WindowManager.LayoutParams.MATCH_PARENT
         val wrap = WindowManager.LayoutParams.WRAP_CONTENT
 
-        effects = EffectsView(this).also { add(it, params(match, match, false)) }
+        val root = FrameLayout(this)
+        effects = EffectsView(this).also { root.addView(it, FrameLayout.LayoutParams(match, match)) }
         crosshair = CrosshairView(this).also {
-            add(it, params(dp(240), dp(240), false).apply { gravity = Gravity.CENTER })
+            root.addView(it, FrameLayout.LayoutParams(dp(240), dp(240), Gravity.CENTER))
         }
         island = label("").also {
-            add(it, params(wrap, wrap, false).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL })
+            root.addView(it, FrameLayout.LayoutParams(wrap, wrap, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         }
+        visuals = root
+        add(root, params(match, match, false))
         createButton()
     }
 
@@ -255,57 +275,43 @@ class OverlayService : Service() {
         render()
     }
 
+    private fun change(next: Config) {
+        config = next
+        store.save(next)
+        render()
+    }
+
+    private fun closeMenu() {
+        menu?.let { remove(it) }
+        menu = null
+        owner?.destroy()
+        owner = null
+    }
+
     private fun toggleMenu() {
-        menu?.let {
-            remove(it)
-            menu = null
+        if (menu != null) {
+            closeMenu()
             return
         }
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-        }
-        fun item(text: () -> String, onClick: () -> Unit) {
-            val view = label(text())
-            view.setOnClickListener {
-                onClick()
-                view.text = text()
+        val newOwner = OverlayOwner()
+        val view = ComposeView(ContextThemeWrapper(this, android.R.style.Theme_Material_NoActionBar)).apply {
+            setViewTreeLifecycleOwner(newOwner)
+            setViewTreeSavedStateRegistryOwner(newOwner)
+            setViewTreeViewModelStoreOwner(newOwner)
+            setContent {
+                OverlayMenu(config, store, ::change, onClose = { post { closeMenu() } }, onStop = { stopSelf() })
             }
-            list.addView(view)
         }
-        fun toggle(name: String, get: () -> Boolean, set: (Boolean) -> Config) =
-            item({ (if (get()) "●  " else "○  ") + name }) { change(set(!get())) }
-        fun <T> next(options: List<T>, current: T) = options[(options.indexOf(current) + 1) % options.size]
-
-        toggle("Crosshair", { config.crosshair }) { config.copy(crosshair = it) }
-        item({ "Shape: ${config.shape}  ›" }) { change(config.copy(shape = next(SHAPES, config.shape))) }
-        var preset = -1
-        item({ if (preset < 0) "Next preset  ›" else "${PRESETS[preset]}  ›" }) {
-            preset = (preset + 1) % PRESETS.size
-            change(config.withPreset(PRESETS[preset]))
-        }
-        item({ "Size +" }) { change(config.copy(size = (config.size + 1f).coerceAtMost(40f))) }
-        item({ "Size −" }) { change(config.copy(size = (config.size - 1f).coerceAtLeast(2f))) }
-        item({ "Random crosshair" }) { change(config.randomCrosshair()) }
-        toggle("Neon glow", { config.glow }) { config.copy(glow = it) }
-        toggle("Rainbow", { config.rainbow }) { config.copy(rainbow = it) }
-        toggle("Spin", { config.spin }) { config.copy(spin = it) }
-        toggle("Pulse", { config.pulse }) { config.copy(pulse = it) }
-        toggle("Screen frame", { config.frame }) { config.copy(frame = it) }
-        item({ "Particles: ${config.particles}  ›" }) { change(config.copy(particles = next(PARTICLES, config.particles))) }
-        toggle("Info island", { config.island }) { config.copy(island = it) }
-        item({ "✕  Stop overlay" }) { stopSelf() }
-
-        val panel = ScrollView(this).apply {
-            background = rounded(0xEE151020.toInt(), 16)
-            addView(list)
-        }
-        menu = panel
-        val height = (resources.displayMetrics.heightPixels * 0.85f).toInt()
-        add(panel, params(dp(210), height, true).apply {
+        val screen = resources.displayMetrics
+        val position = params((screen.widthPixels * 0.46f).toInt(), (screen.heightPixels * 0.94f).toInt(), true).apply {
             gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            x = dp(80)
-        })
+            // Focusable for the keyboard and clipboard; touches outside still reach the game.
+            flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        }
+        owner = newOwner
+        menu = view
+        add(view, position)
     }
 
     private fun render() {
@@ -313,10 +319,8 @@ class OverlayService : Service() {
         crosshair?.let {
             it.config = c
             it.visibility = if (c.crosshair) View.VISIBLE else View.GONE
-            val p = it.layoutParams as WindowManager.LayoutParams
-            p.x = dp(c.offsetX.toInt())
-            p.y = dp(c.offsetY.toInt())
-            windows.updateViewLayout(it, p)
+            it.translationX = dp(c.offsetX.toInt()).toFloat()
+            it.translationY = dp(c.offsetY.toInt()).toFloat()
         }
         effects?.config = c
         island?.let {
@@ -324,16 +328,15 @@ class OverlayService : Service() {
             it.textSize = 13f * c.islandScale
             it.alpha = c.islandOpacity
             it.background = rounded(0xFF151020.toInt(), 20)
-            val p = it.layoutParams as WindowManager.LayoutParams
+            val p = it.layoutParams as FrameLayout.LayoutParams
             p.gravity = Gravity.TOP or when (c.islandPosition) {
                 "Left" -> Gravity.START
                 "Right" -> Gravity.END
                 else -> Gravity.CENTER_HORIZONTAL
             }
-            p.x = dp(10)
-            if (c.islandPosition == "Center") p.x = 0
-            p.y = dp(6)
-            windows.updateViewLayout(it, p)
+            val side = if (c.islandPosition == "Center") 0 else dp(10)
+            p.setMargins(side, dp(6), side, 0)
+            it.layoutParams = p
         }
         button?.let {
             it.alpha = c.buttonOpacity
@@ -348,6 +351,25 @@ class OverlayService : Service() {
             nextBreak = SystemClock.elapsedRealtime() + (c.breakMinutes * 60_000).toLong()
         }
         updateIsland()
+    }
+
+    /** Compose needs these owners when it runs outside an Activity. */
+    private class OverlayOwner : SavedStateRegistryOwner, ViewModelStoreOwner {
+        private val registry = LifecycleRegistry(this)
+        private val controller = SavedStateRegistryController.create(this)
+        override val lifecycle: Lifecycle get() = registry
+        override val savedStateRegistry get() = controller.savedStateRegistry
+        override val viewModelStore = ViewModelStore()
+
+        init {
+            controller.performRestore(null)
+            registry.currentState = Lifecycle.State.RESUMED
+        }
+
+        fun destroy() {
+            registry.currentState = Lifecycle.State.DESTROYED
+            viewModelStore.clear()
+        }
     }
 
     companion object {

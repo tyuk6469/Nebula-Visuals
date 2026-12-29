@@ -89,6 +89,10 @@ The settings screen currently explains the app's non-root approach and the statu
 
 Eight reticle shapes with colour picker, animation and position calibration; screen frame, tint, vignette and particles; configurable info island and menu button; five profile slots; share codes; accent theme.
 
+## Version 0.3.0
+
+The full settings menu opens over the game. All non-touch visuals share one overlay window, because stacked windows exceeded Android's obscuring opacity limit and blocked touches.
+
 ## Planned development direction
 
 The following are goals, not claims about existing functionality. Implement them in small, testable milestones.
