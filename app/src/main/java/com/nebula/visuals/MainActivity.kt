@@ -164,7 +164,7 @@ private fun InfoCard(title: String, value: String, subtitle: String, modifier: M
 
 @Composable
 private fun CrosshairPage(
-    size: Float, onSize: (Float) -> Unit,
+    reticleSize: Float, onSize: (Float) -> Unit,
     thickness: Float, onThickness: (Float) -> Unit,
     gap: Float, onGap: (Float) -> Unit,
     opacity: Float, onOpacity: (Float) -> Unit,
